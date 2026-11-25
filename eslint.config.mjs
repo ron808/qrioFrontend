@@ -12,5 +12,5 @@ export default defineConfig([
       "react-hooks/set-state-in-effect": "warn",
     },
   },
-  globalIgnores([".next/**", "out/**", "build/**", "next-env.d.ts"]),
+  globalIgnores([".next/**", ".next.nosync/**", "node_modules.nosync/**", "out/**", "build/**", "next-env.d.ts"]),
 ]);

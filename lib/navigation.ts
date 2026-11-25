@@ -32,11 +32,16 @@ type Router = ReturnType<typeof useNextRouter>;
 export function useRouter(): Router {
   const router = useNextRouter();
   return useMemo<Router>(() => ({
-    push: (href, options) => withTransition(() => router.push(href, options), href),
+    push: (href, options) => {
+      // Start loading the page now, so it arrives while the bubbles cover the screen.
+      router.prefetch(href);
+      withTransition(() => router.push(href, options), href);
+    },
     back: () => withTransition(() => router.back()),
     replace: router.replace,
     forward: router.forward,
     refresh: router.refresh,
     prefetch: router.prefetch,
+    bfcacheId: router.bfcacheId,
   }), [router]);
 }
