@@ -38,6 +38,16 @@ const OPTION_STYLE: Record<OptionState, string> = {
   dim:     "bg-card border-line-soft text-ink-faint opacity-55",
 };
 
+/** What a screen reader says after the option, since the marks are only drawn. */
+const STATE_SAID: Record<OptionState, string> = {
+  idle: "",
+  picked: " (your answer)",
+  correct: " (your answer, right)",
+  wrong: " (your answer, wrong)",
+  missed: " (the right answer)",
+  dim: "",
+};
+
 const BADGE_STYLE: Record<OptionState, string> = {
   idle:    "bg-card border-ink text-ink",
   picked:  "bg-ink border-ink text-on-ink",
@@ -73,10 +83,9 @@ export function OptionButton({
       transition={{ duration: 0.3, delay: 0.05 + index * 0.05, ease: EASE }}
       onClick={(e) => onPick(e.currentTarget)}
       disabled={state !== "idle"}
-      aria-label={`${LETTERS[index]}: ${text}`}
       className={`relative w-full flex items-center gap-3 rounded-xl border-2 px-3 py-3 sm:px-4 sm:py-3.5 text-left disabled:cursor-default focus-ring ${OPTION_STYLE[state]}`}
     >
-      <span className={`relative w-9 h-9 shrink-0 self-start rounded-lg border-2 flex items-center justify-center font-heading text-base ${BADGE_STYLE[state]}`}>
+      <span aria-hidden="true" className={`relative w-9 h-9 shrink-0 self-start rounded-lg border-2 flex items-center justify-center font-heading text-base ${BADGE_STYLE[state]}`}>
         {state === "wrong" ? <X size={18} strokeWidth={3} /> : circled ? <Check size={18} strokeWidth={3} /> : LETTERS[index]}
         {circled && (
           <MarkerLoop
@@ -86,7 +95,9 @@ export function OptionButton({
         )}
       </span>
       <span className="flex-1 min-w-0 self-center text-[15px] sm:text-base font-bold leading-snug">
+        <span className="sr-only">{LETTERS[index]}: </span>
         <span className={state === "wrong" ? "strike-mark" : ""}>{text}</span>
+        <span className="sr-only">{STATE_SAID[state]}</span>
         {remark && (
           // Written in after the strike lands, left to right like a pen.
           <motion.span
@@ -179,7 +190,7 @@ export type TickState = "good" | "bad" | "skip" | "done" | null;
 /** One segment per question: how each went, where you are, what's left. */
 export function ProgressTicks({ total, current, results }: { total: number; current: number; results?: TickState[] }) {
   return (
-    <div className="flex-1 flex items-center gap-1 min-w-0" aria-label={`Question ${current + 1} of ${total}`}>
+    <div className="flex-1 flex items-center gap-1 min-w-0" role="img" aria-label={`Question ${current + 1} of ${total}`}>
       {Array.from({ length: total }, (_, i) => {
         const r = results?.[i] ?? (i < current ? "done" : null);
         const color =
@@ -293,6 +304,36 @@ export function QuestionTransition({ nextNum, total }: { nextNum: number; total:
 }
 
 /**
+ * "Object!": a red-pen protest that the answer key is wrong. Once used it
+ * says what happens next (`note`), e.g. that the question won't count.
+ */
+export function ObjectButton({ objected, onObject, note }: { objected: boolean; onObject: () => void; note: string }) {
+  return objected ? (
+    <span className="font-hand text-xl leading-tight text-bad">Noted: {note}.</span>
+  ) : (
+    <button
+      type="button"
+      onClick={onObject}
+      className="tap-inline tap-target font-hand text-xl leading-tight text-bad underline decoration-wavy decoration-1 underline-offset-4 rounded focus-ring"
+    >
+      Object! The answer key&apos;s wrong
+    </button>
+  );
+}
+
+/** Feedback bars on screen, counting one that's still sliding away. */
+let openBars = 0;
+
+/**
+ * Says what just happened to screen-reader users. It stays mounted for the
+ * whole game, because a message in a region that only just appeared is often
+ * not read out.
+ */
+export function Announcer({ message }: { message: string }) {
+  return <p className="sr-only" role="status" aria-live="assertive" aria-atomic="true">{message}</p>;
+}
+
+/**
  * The marking that rises from the bottom after an answer: the verdict, the
  * right answer explained, a joke in the margin and a fun fact, with the next
  * step in thumb reach. It publishes its height as --feedback-h so the page
@@ -331,9 +372,14 @@ export function FeedbackBar({
     const el = ref.current;
     if (!el) return;
     const root = document.documentElement;
+    openBars++;
     const ro = new ResizeObserver(() => root.style.setProperty("--feedback-h", `${el.offsetHeight}px`));
     ro.observe(el);
-    return () => { ro.disconnect(); root.style.removeProperty("--feedback-h"); };
+    return () => {
+      ro.disconnect();
+      // An outgoing bar can finish sliding away after the next one appeared; leave its height alone.
+      if (--openBars === 0) root.style.removeProperty("--feedback-h");
+    };
   }, []);
 
   return (
@@ -344,8 +390,6 @@ export function FeedbackBar({
       exit={{ y: "110%" }}
       transition={{ duration: 0.35, ease: EASE }}
       className={`fixed inset-x-0 bottom-0 z-30 border-t-2 border-ink ${bg}`}
-      role="status"
-      aria-live="polite"
     >
       {drainMs ? (
         <motion.span

@@ -25,6 +25,7 @@
   --ink-muted:    #6b675f;
   --ink-faint:    #8a857b;
   --ink-ghost:    #b9b4a9;
+  --ink-hint:     #767168;       /* placeholders: light but still 4.5:1 on fields */
   --ink-on-fill:  #fffdf8;       /* text over a solid `--ink` block */
 
   --line:         #1b1a17;
@@ -68,6 +69,7 @@
   --ink-muted:    #a6a29a;
   --ink-faint:    #8a867e;
   --ink-ghost:    #57544e;
+  --ink-hint:     #8a867e;
   --ink-on-fill:  #000000;
 
   --line:         #e8e4da;
@@ -170,7 +172,7 @@ textarea,
   .text-good        { color: var(--good); }
   .text-bad         { color: var(--bad); }
 
-  .placeholder-ink-ghost::placeholder { color: var(--ink-ghost); }
+  .placeholder-ink-hint::placeholder { color: var(--ink-hint); }
 
   .border-ink         { border-color: var(--line); }
   .border-line-soft   { border-color: var(--line-soft); }
@@ -436,4 +438,7 @@ details[open] summary .chevron { transform: rotate(180deg); }
 @media (pointer: coarse) {
   button, a, [role="button"] { min-height: 44px; }
   .tap-inline { min-height: 0; }
+  /* Small inline controls keep their size on screen but get a finger-sized hit area. */
+  .tap-target { position: relative; }
+  .tap-target::after { content: ""; position: absolute; inset: -10px; }
 }

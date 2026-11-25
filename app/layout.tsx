@@ -3,6 +3,7 @@ import { Nunito, Caveat, Permanent_Marker } from "next/font/google";
 import { ThemeProvider, themeBootScript } from "@/lib/theme";
 import DotField from "./components/DotField";
 import PageTransition from "./components/PageTransition";
+import ServerCheck from "./components/ServerCheck";
 import "./globals.css";
 
 const nunito = Nunito({
@@ -11,7 +12,9 @@ const nunito = Nunito({
   display: "swap",
 });
 
+// Only ever drawn bold (`.font-hand` and the share card), so only that weight ships.
 const caveat = Caveat({
+  weight: "700",
   subsets: ["latin"],
   variable: "--font-heading",
   display: "swap",
@@ -61,6 +64,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <DotField />
         <ThemeProvider>{children}</ThemeProvider>
         <PageTransition />
+        <ServerCheck />
       </body>
     </html>
   );

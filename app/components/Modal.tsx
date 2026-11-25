@@ -1,14 +1,17 @@
 "use client";
 
-import { useEffect, useId } from "react";
+import { useEffect, useId, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { X } from "lucide-react";
 import { EASE } from "@/lib/motion";
 
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
 /**
  * A dialog that rises from the bottom edge on phones (thumb reach) and sits
  * centred on larger screens. Escape and a tap outside close it unless
- * `locked` is set (e.g. while a request is in flight).
+ * `locked` is set (e.g. while a request is in flight). Keyboard focus moves
+ * into it, stays inside while it's open, and goes back where it was after.
  */
 export default function Modal({
   open,
@@ -28,15 +31,36 @@ export default function Modal({
   children: React.ReactNode;
 }) {
   const titleId = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  // The latest close handler, read from the key handler without re-running the effect.
+  const latest = useRef({ onClose, locked });
+  useEffect(() => { latest.current = { onClose, locked }; });
 
   useEffect(() => {
     if (!open) return;
+    const returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Move focus in, unless a field inside already took it (autoFocus).
+    const frame = requestAnimationFrame(() => {
+      const el = dialog.current;
+      if (el && !el.contains(document.activeElement)) (el.querySelector<HTMLElement>(FOCUSABLE) ?? el).focus();
+    });
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape" && !locked) onClose();
+      if (e.key === "Escape" && !latest.current.locked) { latest.current.onClose(); return; }
+      if (e.key !== "Tab" || !dialog.current) return;
+      const items = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      if (items.length === 0) { e.preventDefault(); return; }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     }
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, locked, onClose]);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKey);
+      returnTo?.focus();
+    };
+  }, [open]);
 
   return (
     <AnimatePresence>
@@ -51,6 +75,8 @@ export default function Modal({
           onClick={() => !locked && onClose()}
         >
           <motion.div
+            ref={dialog}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-labelledby={titleId}
@@ -59,7 +85,7 @@ export default function Modal({
             exit={{ y: 40, opacity: 0 }}
             transition={{ duration: 0.3, ease: EASE }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md max-h-[92svh] overflow-y-auto bg-card border-2 border-ink rounded-t-3xl sm:rounded-2xl shadow-[0_-4px_0_var(--shadow)] sm:shadow-[5px_5px_0_var(--shadow)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-6"
+            className="w-full sm:max-w-md max-h-[92svh] overflow-y-auto outline-none bg-card border-2 border-ink rounded-t-3xl sm:rounded-2xl shadow-[0_-4px_0_var(--shadow)] sm:shadow-[5px_5px_0_var(--shadow)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-6"
           >
             <div aria-hidden="true" className="mx-auto mb-4 h-1.5 w-10 rounded-full sm:hidden" style={{ background: "var(--line-soft)" }} />
             <div className="flex items-start gap-3 mb-5">

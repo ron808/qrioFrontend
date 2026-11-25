@@ -207,6 +207,32 @@ export function saveMultiplayerGame(params: {
 }
 
 /** Move this browser's guest stats onto a newly registered account. */
+// Stats of an account the server forgot, waiting for that email to come back.
+const parkedKey = (email: string) => `qrio_stats_v1:parked:${email.toLowerCase()}`;
+
+/** Move an account's stats aside, so a new account that gets the same id never sees them. */
+export function parkStats(userId: number, email: string) {
+  if (typeof window === "undefined") return;
+  try {
+    const stats = localStorage.getItem(userStatsKey(userId));
+    if (stats === null) return;
+    localStorage.setItem(parkedKey(email), stats);
+    localStorage.removeItem(userStatsKey(userId));
+  } catch { /* storage unavailable */ }
+}
+
+/** Give parked stats back to whoever signs in or registers with that email. */
+export function adoptParkedStats(userId: number, email: string) {
+  if (typeof window === "undefined") return;
+  try {
+    const parked = localStorage.getItem(parkedKey(email));
+    if (parked === null) return;
+    const key = userStatsKey(userId);
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, parked);
+    localStorage.removeItem(parkedKey(email));
+  } catch { /* storage unavailable */ }
+}
+
 export function adoptGuestStats(userId: number) {
   if (typeof window === "undefined") return;
   try {

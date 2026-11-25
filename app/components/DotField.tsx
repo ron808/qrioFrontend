@@ -17,8 +17,12 @@ import { PULSE_EVENT, type Pulse, type PulseTone } from "@/lib/pulse";
  *    passes, with a fainter echo behind it, tinted for right and wrong;
  *  - on a mouse, the dots under the pointer grow a little.
  *
- * Until it mounts, and for anyone who prefers reduced motion, the plain CSS
- * dot grid on <body> is shown instead.
+ * When only the slow drift is moving it redraws 15 times a second instead of
+ * every frame, which is most of its battery cost; anything that moves the dots
+ * brings it straight back to full speed.
+ *
+ * Until it mounts, and for anyone who prefers reduced motion (checked live),
+ * the plain CSS dot grid on <body> is shown instead.
  */
 
 const GAP = 22; // same spacing as the CSS grid in globals.css
@@ -31,6 +35,8 @@ const CALM_MS = 1500; // ignore scroll movement this long after a page change
 const SHAKE = 7; // px of jitter at full glitch
 const SPLIT = ["#ff3158", "#16d9ff"]; // the red / cyan of a broken signal
 const HOVER_RADIUS = 90;
+const CALM_FRAME_MS = 66; // redraw interval when nothing but the drift moves (15 a second)
+const POINTER_SETTLE_MS = 600; // how long after the mouse stops before the hover effect counts as still
 // Tapping these isn't tapping the paper.
 const INTERACTIVE = "a,button,input,textarea,select,label,summary,[role='button'],[contenteditable='true']";
 
@@ -73,7 +79,6 @@ export default function DotField() {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
     const root = document.documentElement;
     const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
@@ -88,9 +93,12 @@ export default function DotField() {
     let bands: Band[] = [];
     let frameNo = 0;
     let pointer: { x: number; y: number } | null = null;
+    let pointerMovedAt = 0;
     let drift = { x: 0, y: 0 };
     let last = performance.now();
+    let lastDraw = 0;
     let raf = 0;
+    let running = false;
 
     function readColors() {
       const cs = getComputedStyle(root);
@@ -110,6 +118,7 @@ export default function DotField() {
       canvas!.width = Math.round(w * dpr);
       canvas!.height = Math.round(h * dpr);
       ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+      lastDraw = 0; // resizing blanked the canvas: draw on the next frame
     }
 
     /** A few horizontal strips that slide sideways, re-rolled every few frames. */
@@ -250,8 +259,28 @@ export default function DotField() {
       for (let k = ripples.length - 1; k >= 0; k--) {
         if (now - ripples[k].t0 > RIPPLE.life) ripples.splice(k, 1);
       }
-      draw(now);
+      const calm = g < 0.01 && ripples.length === 0 && now - pointerMovedAt > POINTER_SETTLE_MS;
+      if (!calm || now - lastDraw >= CALM_FRAME_MS) {
+        draw(now);
+        lastDraw = now;
+      }
       raf = requestAnimationFrame(frame);
+    }
+
+    function start() {
+      if (running) return;
+      running = true;
+      root.dataset.dots = "live";
+      last = performance.now();
+      lastDraw = 0;
+      raf = requestAnimationFrame(frame);
+    }
+
+    function stop() {
+      running = false;
+      cancelAnimationFrame(raf);
+      ctx!.clearRect(0, 0, w, h);
+      delete root.dataset.dots; // the CSS dots come back
     }
 
     fx.current = {
@@ -271,8 +300,15 @@ export default function DotField() {
     };
 
     const onPulse = (e: Event) => fx.current?.ripple((e as CustomEvent<Pulse>).detail ?? {});
-    const onMove = (e: PointerEvent) => { if (e.pointerType === "mouse") pointer = { x: e.clientX, y: e.clientY }; };
-    const onLeave = () => { pointer = null; };
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse") return;
+      pointer = { x: e.clientX, y: e.clientY };
+      pointerMovedAt = performance.now();
+    };
+    const onLeave = () => {
+      pointer = null;
+      pointerMovedAt = performance.now(); // one more full-speed moment to clear the hover
+    };
     const onDown = (e: PointerEvent) => {
       if (e.button === 0 && onBarePaper(e.target)) fx.current?.ripple({ x: e.clientX, y: e.clientY, strength: 1.1 });
     };
@@ -282,7 +318,12 @@ export default function DotField() {
       shake = 0;
       bands = [];
     };
-    const themeWatch = new MutationObserver(readColors);
+    const themeWatch = new MutationObserver(() => {
+      readColors();
+      lastDraw = 0;
+    });
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onMotionSetting = () => (reducedMotion.matches ? stop() : start());
 
     readColors();
     resize();
@@ -295,12 +336,13 @@ export default function DotField() {
       window.addEventListener("pointermove", onMove, { passive: true });
       root.addEventListener("pointerleave", onLeave);
     }
-    root.dataset.dots = "live";
-    raf = requestAnimationFrame(frame);
+    reducedMotion.addEventListener("change", onMotionSetting);
+    if (!reducedMotion.matches) start();
 
     return () => {
       cancelAnimationFrame(raf);
       themeWatch.disconnect();
+      reducedMotion.removeEventListener("change", onMotionSetting);
       window.removeEventListener("resize", resize);
       window.removeEventListener(PULSE_EVENT, onPulse);
       window.removeEventListener(PAGE_CHANGE_EVENT, onPageChange);

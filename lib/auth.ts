@@ -17,6 +17,11 @@ export function getUser(): User | null {
   }
 }
 
+export function getAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem("qrio_token");
+}
+
 export function isLoggedIn(): boolean {
   if (typeof window === "undefined") return false;
   return !!localStorage.getItem("qrio_token");
@@ -31,11 +36,28 @@ export function clearAuth() {
 
 export function saveGuest(name: string) {
   sessionStorage.setItem("qrio_guest", name);
+  // Each tab is its own guest, but the name is offered again next time.
+  try { localStorage.setItem("qrio_guest_last", name); } catch { /* storage unavailable */ }
 }
 
 export function getGuestName(): string | null {
   if (typeof window === "undefined") return null;
   return sessionStorage.getItem("qrio_guest") || null;
+}
+
+/** The guest name used last time on this device, to suggest in a new tab. */
+export function getLastGuestName(): string {
+  if (typeof window === "undefined") return "";
+  try { return localStorage.getItem("qrio_guest_last") || ""; } catch { return ""; }
+}
+
+/** Why a guest name can't be used, or "" if it can. Same rules as names in rooms. */
+export function guestNameProblem(raw: string): string {
+  const name = raw.trim();
+  if (name.length < 2) return "Pick at least 2 characters.";
+  if (name.length > 20) return "Keep it under 20 characters.";
+  if (/[\p{Cc}\p{Cf}]/u.test(name) || !/[\p{L}\p{N}]/u.test(name)) return "Use some letters or numbers.";
+  return "";
 }
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
@@ -49,6 +71,14 @@ export function getUsername(): string {
 export function hasUser(): boolean {
   if (typeof window === "undefined") return false;
   return isLoggedIn() || !!getGuestName();
+}
+
+/**
+ * A room to go on to after picking a name or signing in, from an invite
+ * link. Only room pages are allowed, so the link can't send people elsewhere.
+ */
+export function invitePath(raw: string | null | undefined): string | null {
+  return raw && /^\/room\/[A-Z0-9]{6}$/.test(raw) ? raw : null;
 }
 
 /** Where to send the user after a game or when they hit "Home". */

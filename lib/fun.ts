@@ -193,6 +193,14 @@ export const LOADING_LINES = [
   "Drawing the margins…",
 ] as const;
 
+/** A wait has dragged on: most likely the free server was asleep and is starting up. */
+export const NAPPING_SERVER =
+  "The quiz server was napping (it runs on free hosting), so the first one can take about 30 seconds.";
+
+/** Shown when the AI budget ran out and the quiz came from the built-in bank instead. */
+export const CLASSIC_PAPER_NOTE =
+  "The quizmaster is napping (today's free AI budget is used up), so here's a classic paper from Qrio's own question bank.";
+
 /** Things to read while you wait. Every one of these is true. */
 export const WAITING_FACTS = [
   "Octopuses have three hearts.",

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { useRouter } from "@/lib/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { createWebSocket } from "@/lib/api";
+import { api, createWebSocket } from "@/lib/api";
 import {
   getUsername, hasUser, getHomePath, isLoggedIn, incrementGuestGamesPlayed, guestMustRegister,
 } from "@/lib/auth";
@@ -18,6 +18,7 @@ import {
   type GamePhase,
   type LeaderboardEntry,
   type PlayerCounts,
+  type RoomTally,
   type PlayerScores,
   type QuestionDifficulty,
   type RoomQuestion,
@@ -38,9 +39,12 @@ import {
   type WSVoteDifficulty,
 } from "@/lib/types";
 import { qDiffMultiplier, saveMultiplayerGame } from "@/lib/stats";
-import { RIGHT_HEADLINES, WRONG_HEADLINES, calloutFor, pick, resultGrid, teacherComment, type Callout } from "@/lib/fun";
+import { CLASSIC_PAPER_NOTE, NAPPING_SERVER, RIGHT_HEADLINES, WRONG_HEADLINES, calloutFor, pick, resultGrid, teacherComment, type Callout } from "@/lib/fun";
 import { buzz, play } from "@/lib/sound";
 import { pulseDots, pulseFrom } from "@/lib/pulse";
+import { clearRejoinToken, readRejoinToken, saveRejoinToken } from "@/lib/rejoin";
+import { useTakingAWhile } from "@/lib/useTakingAWhile";
+import { FLAGS } from "@/lib/flags";
 import Confetti from "../../components/Confetti";
 import ShareDialog from "../../components/ShareDialog";
 import Logo from "../../components/Logo";
@@ -49,14 +53,14 @@ import Notice from "../../components/Notice";
 import ThemeToggle from "../../components/ThemeToggle";
 import { Avatar } from "../../components/Navbar";
 import {
-  FeedbackBar, OptionButton, ProgressTicks, QuestionSheet, QuestionTransition, SoundToggle, TimerRing,
+  Announcer, FeedbackBar, ObjectButton, OptionButton, ProgressTicks, QuestionSheet, QuestionTransition, SoundToggle, TimerRing,
   REVEAL_MS, STAMP_DELAY, TRANSITION_MS, useKeepAboveFeedback, type OptionState,
 } from "../../components/GameUI";
 import {
   ChoiceGrid, CountSlider, TopicInput, QUESTION_DIFFICULTY_CHOICES, timerIcon,
 } from "../../components/QuizSettings";
 import {
-  AlertTriangle, ArrowRight, Check, ChevronDown, Copy, Crown, Flame, Home, Lightbulb, Link2, Loader2,
+  AlertTriangle, ArrowLeft, ArrowRight, Check, ChevronDown, Copy, Crown, Flame, Home, Lightbulb, Link2, Loader2,
   LogOut, Play, RotateCcw, Share2, SkipForward, Wifi, X,
 } from "lucide-react";
 
@@ -65,6 +69,25 @@ function calcTimer(votes: Record<string, number>): number {
   if (vals.length === 0) return 15;
   const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
   return Math.max(8, Math.min(30, Math.round(avg)));
+}
+
+/**
+ * How the room answered, in one line: "3 of 5 got it · fastest: Priya (2.1 s)
+ * · most picked wrong: Venus". Empty when fewer than two people answered.
+ */
+function describeSplit(tally: RoomTally, options: string[], correct: number): string {
+  const total = tally.counts.reduce((a, b) => a + b, 0);
+  if (total < 2) return "";
+  const parts = [`${tally.counts[correct] ?? 0} of ${total} got it`];
+  if (tally.fastest) {
+    parts.push(`fastest: ${tally.fastest}${tally.fastest_ms !== null ? ` (${(tally.fastest_ms / 1000).toFixed(1)} s)` : ""}`);
+  }
+  const wrong = tally.counts
+    .map((n, i) => ({ n, i }))
+    .filter(({ n, i }) => i !== correct && n > 0)
+    .sort((a, b) => b.n - a.n)[0];
+  if (wrong) parts.push(`most picked wrong: ${options[wrong.i]}`);
+  return parts.join(" · ");
 }
 
 const ORDINAL = (n: number) => {
@@ -196,19 +219,6 @@ function NewRoundDialog({
   );
 }
 
-// Keyed by name too, so two tabs playing as different people don't clobber each other.
-const REJOIN_KEY = (room: string, name: string) => `qrio_rejoin_${room}_${name.toLowerCase()}`;
-
-function readRejoinToken(room: string, name: string): string | null {
-  try { return localStorage.getItem(REJOIN_KEY(room, name)); } catch { return null; }
-}
-function saveRejoinToken(room: string, name: string, token: string) {
-  try { localStorage.setItem(REJOIN_KEY(room, name), token); } catch { /* storage unavailable */ }
-}
-function clearRejoinToken(room: string, name: string) {
-  try { localStorage.removeItem(REJOIN_KEY(room, name)); } catch { /* storage unavailable */ }
-}
-
 // navigator.clipboard only exists on https/localhost pages, and it can still
 // refuse (permissions, embedded browsers), so fall back to the textarea trick.
 async function copyText(text: string) {
@@ -248,8 +258,9 @@ export default function RoomPage() {
   const ws = useRef<WebSocket | null>(null);
 
   useEffect(() => {
-    if (!hasUser()) { router.replace("/"); return; }
-    if (guestMustRegister()) router.replace("/login?reason=trial_used");
+    // Keep the code, so an invite link still gets them here after they pick a name or sign in.
+    if (!hasUser()) { router.replace(`/?room=${roomCode}`); return; }
+    if (guestMustRegister()) router.replace(`/login?reason=trial_used&next=${encodeURIComponent(`/room/${roomCode}`)}`);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [phase, setPhase] = useState<GamePhase>("connecting");
@@ -279,6 +290,7 @@ export default function RoomPage() {
   // The marking for the current question: its commentary, once we may see it,
   // and whether the question has closed for everyone.
   const [reveal, setReveal] = useState<Commentary | null>(null);
+  const [split, setSplit] = useState<RoomTally | null>(null);
   const [closed, setClosed] = useState(false);
   const [stamp, setStamp] = useState<Callout | null>(null);
   const [myStreak, setMyStreak] = useState(0);
@@ -307,6 +319,7 @@ export default function RoomPage() {
   const pendingNewRound = useRef<{ resolve: () => void; reject: (e: Error) => void } | null>(null);
 
   const [roomTags, setRoomTags] = useState<string[]>([]);
+  const [classic, setClassic] = useState(false);
   const [roomQDiff, setRoomQDiff] = useState<QuestionDifficulty>("medium");
 
   // Canonical leaderboard from the server (sent on game_finished). Authoritative
@@ -315,6 +328,9 @@ export default function RoomPage() {
 
   // New-round dialog state (host-only on results)
   const [showNewRound, setShowNewRound] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  /** Questions this player objected to on the results screen (scores don't change). */
+  const [objected, setObjected] = useState<ReadonlySet<number>>(new Set());
 
   useEffect(() => { phaseRef.current = phase; }, [phase]);
   useEffect(() => { currentQRef.current = currentQ; }, [currentQ]);
@@ -345,6 +361,7 @@ export default function RoomPage() {
     setCorrectIndex(null);
     setRespondedUsers(new Set());
     setReveal(null);
+    setSplit(null);
     setClosed(false);
     setStamp(null);
     setLostStreak(0);
@@ -414,6 +431,7 @@ export default function RoomPage() {
         setTimerSeconds(m.timer_seconds);
         setRoomQDiff(m.question_difficulty);
         setRoomTags(m.tags ?? []);
+        setClassic(!!m.classic);
         if (m.questions) setQuestions(m.questions);
 
         if (m.phase === "lobby") {
@@ -452,6 +470,7 @@ export default function RoomPage() {
             setClosed(true);
             setCorrectIndex(shut.correct_index);
             setReveal(shut.reveal ?? null);
+            setSplit(shut.tally ?? null);
           }
           startCountdown(m.time_left_ms ?? m.timer_seconds * 1000);
           setPhase("playing");
@@ -516,6 +535,7 @@ export default function RoomPage() {
         setClosed(true);
         setCorrectIndex(m.correct_index);
         setReveal(m.reveal ?? null);
+        setSplit(m.tally ?? null);
         if (answeredRef.current === null) {
           breakStreak();
           play("wrong");
@@ -620,6 +640,7 @@ export default function RoomPage() {
         }
         setQuestions(m.questions);
         setRoomTags(m.tags);
+        setClassic(!!m.classic);
         setRoomQDiff(m.question_difficulty);
         setTimerSeconds(m.timer_seconds);
         setCurrentQ(0);
@@ -890,6 +911,7 @@ export default function RoomPage() {
           <ThemeToggle />
           <button
             onClick={() => leaveRoom(phase === "lobby" ? "/multiplayer" : getHomePath())}
+            aria-label="Leave room"
             className="sketch-btn-light gap-1.5 px-3 h-10 text-sm focus-ring"
           >
             <LogOut size={15} /> <span className="hidden sm:inline">Leave</span>
@@ -900,6 +922,28 @@ export default function RoomPage() {
   );
 
   // ── CONNECTING ──────────────────────────────────────────────────────────
+  // Hooks can't follow the early returns below, so these sit here.
+  const slowToConnect = useTakingAWhile(phase === "connecting");
+
+  // Keyboard, as in solo: 1–4 or A–D to answer, S to skip.
+  useEffect(() => {
+    if (phase !== "playing") return;
+    function onKey(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey || inTransition) return;
+      if (e.target instanceof Element && e.target.closest('input, textarea, [role="dialog"]')) return;
+      const k = e.key.toLowerCase();
+      const idx = "1234".indexOf(k) >= 0 ? "1234".indexOf(k) : "abcd".indexOf(k);
+      if (idx >= 0 && idx < (questions[currentQ]?.options.length ?? 0)) {
+        e.preventDefault();
+        submitAnswer(idx, optionsRef.current?.children[idx] as HTMLElement | undefined);
+      } else if (k === "s") {
+        submitSkip();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, answered, closed, currentQ, questions, inTransition]);
   if (phase === "connecting") {
     return (
       <div className="min-h-svh flex items-center justify-center p-6">
@@ -919,6 +963,12 @@ export default function RoomPage() {
             <p className="mt-3 text-sm font-semibold text-ink-muted">
               Can&apos;t reach the server yet (attempt {reconnectAttempt}). Retrying…
             </p>
+          )}
+          {slowToConnect && <p className="mt-3 max-w-xs mx-auto text-sm font-semibold text-ink-muted text-balance">{NAPPING_SERVER}</p>}
+          {(slowToConnect || reconnecting) && (
+            <button onClick={() => leaveRoom("/multiplayer")} className="mt-5 sketch-btn-light gap-2 h-11 px-4 text-sm focus-ring">
+              <ArrowLeft size={16} /> Back to multiplayer
+            </button>
           )}
         </motion.div>
       </div>
@@ -976,7 +1026,7 @@ export default function RoomPage() {
             <motion.section variants={fadeUp} className="sketch-card overflow-clip">
               <div className="p-5 sm:p-7">
                 <h1 className="font-heading text-3xl sm:text-4xl text-ink leading-none">Get your friends in</h1>
-                <p className="mt-2 text-sm font-bold text-ink-muted">They join from Multiplayer with this code.</p>
+                <p className="mt-2 text-sm font-bold text-ink-muted">Send them the link, or read out the code.</p>
                 <div className="mt-5 flex gap-1.5 sm:gap-2" aria-label={`Room code ${roomCode.split("").join(" ")}`}>
                   {roomCode.split("").map((ch, i) => (
                     <span
@@ -1005,6 +1055,7 @@ export default function RoomPage() {
                   <span className="ml-1 text-sm font-bold text-ink-soft">
                     · {questions.length > 0 ? `${questions.length} questions · ` : ""}{QUESTION_DIFFICULTY_CONFIG[roomQDiff].label}
                   </span>
+                  {classic && <p className="w-full mt-1 font-hand text-xl leading-snug text-ink-soft">{CLASSIC_PAPER_NOTE}</p>}
                 </div>
               )}
             </motion.section>
@@ -1017,7 +1068,7 @@ export default function RoomPage() {
               {players.length === 0 ? (
                 <p className="mt-3 text-sm font-semibold text-ink-muted">Waiting for players to join…</p>
               ) : (
-                <ul className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <ul className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
                   <AnimatePresence initial={false}>
                     {players.map((p) => (
                       <motion.li
@@ -1030,7 +1081,7 @@ export default function RoomPage() {
                         className={`flex items-center gap-2.5 rounded-xl border-2 px-3 py-2 ${p === myUsername ? "border-ink bg-hl-soft" : "border-line-soft bg-card"}`}
                       >
                         <Avatar name={p} size={30} />
-                        <span className="flex-1 min-w-0 truncate text-sm font-extrabold text-ink">
+                        <span className="flex-1 min-w-0 truncate text-sm font-extrabold text-ink" title={p}>
                           {p}{p === myUsername && <span className="font-semibold text-ink-muted"> (you)</span>}
                         </span>
                         {p === hostUsername && <Crown size={15} className="text-ink shrink-0" aria-label="Host" />}
@@ -1128,9 +1179,19 @@ export default function RoomPage() {
       : isCorrect ? pick(RIGHT_HEADLINES, seed)
       : pick(WRONG_HEADLINES, seed);
     const tone = !known || isSkipped ? "neutral" : isCorrect ? "good" : "bad";
+    const rightOption = known ? q.options[correctIndex!] : "";
+    const said = !showBar ? ""
+      : !known ? (isSkipped ? "Skipped." : "Answer locked in.")
+      : isSkipped ? `Skipped. The answer was ${rightOption}.`
+      : !picked ? `Time's up. The answer was ${rightOption}.`
+      : isCorrect ? "Correct." : `Wrong. The answer was ${rightOption}.`;
 
+    const splitLine = closed && split && correctIndex !== null ? describeSplit(split, q.options, correctIndex) : "";
     const footer = closed
-      ? <>{last ? "Final results coming up…" : "Next question coming up…"}{lostStreak >= 3 && <> That ends your streak of {lostStreak}.</>}</>
+      ? <>
+          {splitLine && <span className="block font-extrabold text-ink-soft">{splitLine}</span>}
+          {last ? "Final results coming up…" : "Next question coming up…"}{lostStreak >= 3 && <> That ends your streak of {lostStreak}.</>}
+        </>
       : waitingOn > 0
         ? <>Waiting for {waitingOn} more player{waitingOn === 1 ? "" : "s"}…</>
         : <>Everyone&apos;s in.</>;
@@ -1156,6 +1217,15 @@ export default function RoomPage() {
                 <Flame size={14} /> {myStreak}
               </motion.span>
             )}
+            <button
+              type="button"
+              onClick={() => setConfirmLeave(true)}
+              aria-label="Leave this game"
+              title="Leave this game"
+              className="w-10 h-10 shrink-0 rounded-xl border-2 border-ink bg-card text-ink flex items-center justify-center focus-ring"
+            >
+              <LogOut size={17} />
+            </button>
             <SoundToggle />
             <TimerRing seconds={closed ? 0 : timeLeft} total={timerSeconds} size={46} />
           </div>
@@ -1202,7 +1272,7 @@ export default function RoomPage() {
         <AnimatePresence>
           {showBar && (
             <FeedbackBar
-              key={`fb-${currentQ}-${known}`}
+              key={`fb-${currentQ}`}
               tone={tone}
               title={title}
               aside={known && isCorrect ? <>+{points} points{myStreak >= 2 && <> · {myStreak} in a row</>}</> : undefined}
@@ -1225,6 +1295,26 @@ export default function RoomPage() {
             />
           )}
         </AnimatePresence>
+        <Announcer message={said} />
+        <Modal
+          open={confirmLeave}
+          onClose={() => setConfirmLeave(false)}
+          title="Leave this game?"
+          subtitle="Your score stays on the board, but you can't come back to this game."
+          icon={<LogOut size={20} />}
+        >
+          <div className="flex flex-col-reverse sm:flex-row gap-2.5">
+            <button onClick={() => setConfirmLeave(false)} className="flex-1 sketch-btn-light h-12 text-sm focus-ring">
+              Keep playing
+            </button>
+            <button
+              onClick={() => { setConfirmLeave(false); leaveRoom(getHomePath()); }}
+              className="flex-1 sketch-btn-dark h-12 text-sm focus-ring"
+            >
+              Leave
+            </button>
+          </div>
+        </Modal>
       </div>
     );
   }
@@ -1240,9 +1330,15 @@ export default function RoomPage() {
     }));
   const me = resultsRows.find((r) => r.username === myUsername);
   const podium = resultsRows.length >= 2 ? [resultsRows[1], resultsRows[0], resultsRows[2]].filter(Boolean) : [];
-  const headline = !me ? "Game over" : me.rank === 1 ? "You won!" : `You came ${ORDINAL(me.rank)}`;
-  const won = me?.rank === 1 && resultsRows.length > 1;
   const myPct = me && questions.length ? Math.round((me.correct_count / questions.length) * 100) : 0;
+  const tied = !!me && resultsRows.filter((r) => r.rank === me.rank).length > 1;
+  // Alone in the room there's nobody to beat, so the headline is about the score.
+  const headline = !me ? "Game over"
+    : resultsRows.length === 1
+      ? myPct === 100 ? "Perfect!" : myPct >= 80 ? "Brilliant!" : myPct >= 60 ? "Nice work!" : myPct >= 40 ? "Not bad!" : "Keep at it!"
+    : me.rank === 1 ? (tied ? "Tied for 1st!" : "You won!")
+    : tied ? `Tied for ${ORDINAL(me.rank)}` : `You came ${ORDINAL(me.rank)}`;
+  const won = me?.rank === 1 && resultsRows.length > 1;
 
   const myMarks = questions.map((_, i): "good" | "bad" | "skip" => {
     const mine = questionAnswers[i]?.[myUsername];
@@ -1354,6 +1450,8 @@ export default function RoomPage() {
                 const qa = questionAnswers[i] ?? {};
                 const correctNames = Object.entries(qa).filter(([, c]) => c).map(([u]) => u);
                 const wrongNames = Object.entries(qa).filter(([, c]) => !c).map(([u]) => u);
+                // Everyone who played this game, including those who skipped or ran out of time.
+                const silentNames = resultsRows.map((r) => r.username).filter((u) => !(u in qa));
                 const mine = qa[myUsername];
                 return (
                   <li key={i}>
@@ -1361,9 +1459,12 @@ export default function RoomPage() {
                       <summary className="flex items-center gap-3 px-5 sm:px-6 py-4 hover:bg-card-soft transition-colors">
                         <span className={`w-8 h-8 shrink-0 rounded-full border-2 flex items-center justify-center ${mine === true ? "border-good text-good" : mine === false ? "border-bad text-bad" : "border-line-soft text-ink-faint"}`}>
                           {mine === true ? <Check size={16} strokeWidth={3} /> : <X size={16} strokeWidth={3} />}
+                          <span className="sr-only">{mine === true ? "Right: " : mine === false ? "Wrong: " : "No answer: "}</span>
                         </span>
                         <span className="flex-1 min-w-0 text-sm sm:text-base font-bold text-ink line-clamp-2">{question.question}</span>
-                        <span className="shrink-0 text-xs font-extrabold text-ink-muted tabular-nums">{correctNames.length}/{correctNames.length + wrongNames.length}</span>
+                        <span className="shrink-0 text-xs font-extrabold text-ink-muted tabular-nums" aria-label={`${correctNames.length} of ${resultsRows.length} got it`}>
+                          {correctNames.length}/{resultsRows.length}
+                        </span>
                         <ChevronDown size={16} className="chevron text-ink-muted shrink-0" />
                       </summary>
                       <div className="px-5 sm:px-6 pb-4 pl-16 sm:pl-[4.25rem] space-y-1.5 text-sm font-semibold text-ink-soft">
@@ -1372,11 +1473,26 @@ export default function RoomPage() {
                         )}
                         {correctNames.length > 0 && <p>Got it: <span className="text-ink">{correctNames.join(", ")}</span></p>}
                         {wrongNames.length > 0 && <p>Missed: <span className="text-ink">{wrongNames.join(", ")}</span></p>}
+                        {silentNames.length > 0 && correctNames.length + wrongNames.length > 0 && (
+                          <p>No answer: <span className="text-ink">{silentNames.join(", ")}</span></p>
+                        )}
                         {correctNames.length === 0 && wrongNames.length === 0 && <p className="text-ink-muted">Nobody answered this one.</p>}
                         {question.fact && (
                           <p className="flex gap-1.5 pt-1 text-ink-muted">
                             <Lightbulb size={14} className="shrink-0 mt-0.5" aria-hidden="true" /> {question.fact}
                           </p>
+                        )}
+                        {FLAGS.object && question.ref && (
+                          <div className="pt-1">
+                            <ObjectButton
+                              objected={objected.has(i)}
+                              note="we'll look at it (room scores stay as they are)"
+                              onObject={() => {
+                                setObjected((o) => new Set(o).add(i));
+                                void api.flag(question.ref!);
+                              }}
+                            />
+                          </div>
                         )}
                       </div>
                     </details>

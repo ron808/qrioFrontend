@@ -35,7 +35,7 @@ function PasswordField({
           required
           autoComplete={autoComplete}
           placeholder={placeholder}
-          className={`w-full sketch-inset pl-4 ${onToggle ? "pr-12" : "pr-4"} h-12 text-base text-ink placeholder-ink-ghost`}
+          className={`w-full sketch-inset pl-4 ${onToggle ? "pr-12" : "pr-4"} h-12 text-base text-ink placeholder-ink-hint`}
         />
         {onToggle && (
           <button

@@ -4,9 +4,12 @@ import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useRouter } from "@/lib/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { api } from "@/lib/api";
-import { saveAuth, isLoggedIn, saveGuest, GUEST_GAME_LIMIT } from "@/lib/auth";
-import { adoptGuestStats } from "@/lib/stats";
+import { api, getServerInfo } from "@/lib/api";
+import { saveAuth, isLoggedIn, saveGuest, guestNameProblem, invitePath, GUEST_GAME_LIMIT } from "@/lib/auth";
+import { adoptGuestStats, adoptParkedStats } from "@/lib/stats";
+import { takeSignedOutNote } from "@/lib/session";
+import { NAPPING_SERVER } from "@/lib/fun";
+import { useTakingAWhile } from "@/lib/useTakingAWhile";
 import { EASE, fadeUp, stagger } from "@/lib/motion";
 import AuthBar from "../components/AuthBar";
 import Logo from "../components/Logo";
@@ -24,8 +27,15 @@ export default function LoginPage() {
 function LoginPageInner() {
   const router = useRouter();
   const search = useSearchParams();
-  const initialTab = search.get("tab") === "register" ? "register" : "login";
   const trialUsed = search.get("reason") === "trial_used";
+  // Signed out because the server stopped accepting the login (often: the free server restarted and forgot it).
+  const [signedOut] = useState(() => search.get("reason") === "signed_out" || takeSignedOutNote());
+  /** "Forgot it?" only shows when the server can actually deliver a code. */
+  const [canReset, setCanReset] = useState(false);
+  // Someone out of free games needs an account, so start them on Register.
+  const initialTab = search.get("tab") === "register" || trialUsed ? "register" : "login";
+  /** The room an invite link was for: go there instead of the dashboard. */
+  const next = invitePath(search.get("next"));
   const [tab, setTab] = useState<"login" | "register">(initialTab);
   const [email, setEmail] = useState("");
   const [username, setUsername] = useState("");
@@ -33,12 +43,16 @@ function LoginPageInner() {
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const slowToAnswer = useTakingAWhile(loading);
 
   const [guestName, setGuestName] = useState("");
   const [guestError, setGuestError] = useState("");
 
   useEffect(() => {
-    if (isLoggedIn()) router.replace("/dashboard");
+    if (isLoggedIn()) router.replace(next ?? "/dashboard");
+    let live = true;
+    getServerInfo().then((info) => { if (live) setCanReset(!!info?.password_reset); });
+    return () => { live = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function handleSubmit(e: React.FormEvent) {
@@ -51,9 +65,11 @@ function LoginPageInner() {
           ? await api.login(email, password)
           : await api.register(email, username, password);
       saveAuth(res.token, res.user);
+      // Stats set aside when the server forgot this email's old account come back.
+      adoptParkedStats(res.user.id, res.user.email);
       // A guest who signs up keeps the games they just played.
       if (tab === "register") adoptGuestStats(res.user.id);
-      router.push("/dashboard");
+      router.push(next ?? "/dashboard");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
@@ -64,10 +80,10 @@ function LoginPageInner() {
   function handleGuest(e: React.FormEvent) {
     e.preventDefault();
     const name = guestName.trim();
-    if (!name || name.length < 2) { setGuestError("Pick a name with at least 2 characters."); return; }
-    if (name.length > 20) { setGuestError("Keep it under 20 characters."); return; }
+    const problem = guestNameProblem(name);
+    if (problem) { setGuestError(problem); return; }
     saveGuest(name);
-    router.push("/");
+    router.push(next ?? "/");
   }
 
   return (
@@ -78,13 +94,26 @@ function LoginPageInner() {
           <motion.div variants={fadeUp} className="text-center">
             <span className="text-6xl sm:text-7xl"><Logo /></span>
             <p className="mt-3 font-hand text-2xl text-ink-muted">
-              {tab === "login" ? "welcome back" : "keep your stats, play without limits"}
+              {tab === "login" ? "welcome back" : "free, and no game limit"}
             </p>
           </motion.div>
 
           {trialUsed && (
             <motion.div variants={fadeUp} className="mt-6">
               <Notice tone="info">You&apos;ve used your free guest games. Make a free account to keep playing.</Notice>
+            </motion.div>
+          )}
+          {signedOut && !trialUsed && (
+            <motion.div variants={fadeUp} className="mt-6">
+              <Notice tone="info">
+                You&apos;ve been signed out. Qrio&apos;s free server sometimes forgets accounts when it restarts, so if signing in
+                doesn&apos;t work, register again with the same email. Your stats on this device will come back.
+              </Notice>
+            </motion.div>
+          )}
+          {next && !trialUsed && (
+            <motion.div variants={fadeUp} className="mt-6">
+              <Notice tone="info">You&apos;ll go straight into room {next.slice(-6)} after this.</Notice>
             </motion.div>
           )}
 
@@ -122,7 +151,7 @@ function LoginPageInner() {
                   required
                   autoComplete="email"
                   placeholder="you@example.com"
-                  className="w-full sketch-inset px-4 h-12 text-base text-ink placeholder-ink-ghost"
+                  className="w-full sketch-inset px-4 h-12 text-base text-ink placeholder-ink-hint"
                 />
               </div>
 
@@ -147,7 +176,7 @@ function LoginPageInner() {
                       maxLength={30}
                       autoComplete="username"
                       placeholder="What friends see in rooms"
-                      className="w-full sketch-inset px-4 h-12 text-base text-ink placeholder-ink-ghost"
+                      className="w-full sketch-inset px-4 h-12 text-base text-ink placeholder-ink-hint"
                     />
                   </motion.div>
                 )}
@@ -156,7 +185,7 @@ function LoginPageInner() {
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label htmlFor="password" className="field-label">Password</label>
-                  {tab === "login" && (
+                  {tab === "login" && canReset && (
                     <button
                       type="button"
                       onClick={() => router.push("/forgot-password")}
@@ -176,7 +205,7 @@ function LoginPageInner() {
                     minLength={tab === "register" ? 8 : 1}
                     autoComplete={tab === "register" ? "new-password" : "current-password"}
                     placeholder={tab === "register" ? "At least 8 characters" : "Your password"}
-                    className="w-full sketch-inset pl-4 pr-12 h-12 text-base text-ink placeholder-ink-ghost"
+                    className="w-full sketch-inset pl-4 pr-12 h-12 text-base text-ink placeholder-ink-hint"
                   />
                   <button
                     type="button"
@@ -196,6 +225,7 @@ function LoginPageInner() {
                   ? <><Loader2 size={18} className="animate-spin" /> One sec…</>
                   : <>{tab === "login" ? "Sign in" : "Create account"} <ArrowRight size={18} /></>}
               </button>
+              {slowToAnswer && <p className="text-sm font-bold text-ink-muted text-center text-balance">{NAPPING_SERVER}</p>}
             </form>
           </motion.section>
 
@@ -211,7 +241,7 @@ function LoginPageInner() {
                   maxLength={20}
                   aria-label="Guest name"
                   placeholder="e.g. ShadowFox"
-                  className="w-full sm:flex-1 min-w-0 sketch-inset px-4 h-12 text-base text-ink placeholder-ink-ghost"
+                  className="w-full sm:flex-1 min-w-0 sketch-inset px-4 h-12 text-base text-ink placeholder-ink-hint"
                 />
                 <button type="submit" className="sketch-btn-dark gap-2 h-12 px-5 text-base shrink-0 focus-ring">
                   Jump in <ArrowRight size={17} />

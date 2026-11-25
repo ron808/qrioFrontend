@@ -114,7 +114,7 @@ export default function ForgotPasswordPage() {
                     required
                     autoComplete="email"
                     placeholder="you@example.com"
-                    className="w-full sketch-inset px-4 h-12 text-base text-ink placeholder-ink-ghost"
+                    className="w-full sketch-inset px-4 h-12 text-base text-ink placeholder-ink-hint"
                   />
                 </div>
                 <Notice>{err}</Notice>
@@ -149,7 +149,7 @@ export default function ForgotPasswordPage() {
                     onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
                     required
                     placeholder="123456"
-                    className="w-full sketch-inset px-4 h-14 text-center font-mono text-3xl font-black tracking-[0.4em] text-ink placeholder-ink-ghost"
+                    className="w-full sketch-inset px-4 h-14 text-center font-mono text-3xl font-black tracking-[0.4em] text-ink placeholder-ink-hint"
                   />
                 </div>
 
@@ -165,7 +165,7 @@ export default function ForgotPasswordPage() {
                       minLength={8}
                       autoComplete="new-password"
                       placeholder="At least 8 characters"
-                      className="w-full sketch-inset pl-4 pr-12 h-12 text-base text-ink placeholder-ink-ghost"
+                      className="w-full sketch-inset pl-4 pr-12 h-12 text-base text-ink placeholder-ink-hint"
                     />
                     <button
                       type="button"
@@ -188,7 +188,7 @@ export default function ForgotPasswordPage() {
                     required
                     minLength={8}
                     autoComplete="new-password"
-                    className="w-full sketch-inset px-4 h-12 text-base text-ink placeholder-ink-ghost"
+                    className="w-full sketch-inset px-4 h-12 text-base text-ink placeholder-ink-hint"
                   />
                 </div>
 

@@ -14,12 +14,16 @@ import { questionDifficultyIcon } from "./components/QuizSettings";
 import {
   isLoggedIn,
   getGuestName,
+  getLastGuestName,
+  guestNameProblem,
   saveGuest,
   getGuestGamesPlayed,
   guestMustRegister,
   GUEST_GAME_LIMIT,
 } from "@/lib/auth";
 import { qDiffMultiplier } from "@/lib/stats";
+import { FLAGS } from "@/lib/flags";
+import { dailyNumber } from "@/lib/daily";
 import { QUESTION_DIFFICULTY_CONFIG, type QuestionDifficulty } from "@/lib/types";
 import { EASE, fadeUp, stagger } from "@/lib/motion";
 import { play } from "@/lib/sound";
@@ -173,21 +177,42 @@ export default function HomePage() {
   const [guest, setGuest] = useState<string | null>(null);
   const [gamesUsed, setGamesUsed] = useState(0);
   const [guestNameInput, setGuestNameInput] = useState("");
-  const [showGuestPrompt, setShowGuestPrompt] = useState<null | Mode>(null);
+  /** Where to go once the guest has a name; the name sheet is open while set. */
+  const [showGuestPrompt, setShowGuestPrompt] = useState<null | string>(null);
+  /** The room an invite link was for, carried through sign-in. */
+  const [invite, setInvite] = useState<string | null>(null);
   const [guestErr, setGuestErr] = useState("");
   const [showLimitPrompt, setShowLimitPrompt] = useState(false);
 
   // Signed-in players go straight to their dashboard; this page is for
   // visitors and guests.
   useEffect(() => {
+    // A room link opened without a name lands here as /?room=CODE.
+    const room = new URLSearchParams(window.location.search).get("room")?.toUpperCase() ?? "";
+    const invited = /^[A-Z0-9]{6}$/.test(room) ? `/room/${room}` : null;
     if (isLoggedIn()) {
-      router.replace("/dashboard");
+      router.replace(invited ?? "/dashboard");
+      return;
+    }
+    const name = getGuestName();
+    if (invited && name && !guestMustRegister()) {
+      router.replace(invited);
       return;
     }
     setMounted(true);
-    setGuest(getGuestName());
+    setGuest(name);
     setGamesUsed(getGuestGamesPlayed());
+    if (!invited) return;
+    setInvite(invited);
+    if (guestMustRegister()) setShowLimitPrompt(true);
+    else askName(invited);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function askName(destination: string) {
+    setGuestNameInput(getLastGuestName());
+    setGuestErr("");
+    setShowGuestPrompt(destination);
+  }
 
   function handlePlay(mode: Mode) {
     if (guestMustRegister()) {
@@ -198,19 +223,25 @@ export default function HomePage() {
       router.push(`/${mode}`);
       return;
     }
-    setGuestNameInput("");
-    setGuestErr("");
-    setShowGuestPrompt(mode);
+    askName(`/${mode}`);
   }
 
-  function commitGuestAndPlay(mode: Mode) {
+  function commitGuestAndPlay(destination: string) {
     const name = guestNameInput.trim();
-    if (name.length < 2) { setGuestErr("Pick at least 2 characters."); return; }
-    if (name.length > 20) { setGuestErr("Keep it under 20 characters."); return; }
+    const problem = guestNameProblem(name);
+    if (problem) { setGuestErr(problem); return; }
     saveGuest(name);
     setGuest(name);
     setShowGuestPrompt(null);
-    router.push(`/${mode}`);
+    router.push(destination);
+  }
+
+  function loginPath(tab?: "register") {
+    const query = new URLSearchParams();
+    if (tab) query.set("tab", tab);
+    if (invite) query.set("next", invite);
+    const params = query.toString();
+    return params ? `/login?${params}` : "/login";
   }
 
   if (!mounted) {
@@ -269,6 +300,15 @@ export default function HomePage() {
                   : <>You&apos;ve used your free games. Register to keep playing, it&apos;s free.</>
                 : <>No account needed for your first {GUEST_GAME_LIMIT} games.</>}
             </motion.p>
+            {FLAGS.daily && (
+              <motion.p variants={fadeUp} className="mt-2 text-sm font-semibold text-ink-muted">
+                Or try{" "}
+                <button type="button" onClick={() => router.push("/solo?daily")} className="tap-inline tap-target font-extrabold text-ink underline underline-offset-2 rounded focus-ring">
+                  today&apos;s paper, Qrio Daily #{dailyNumber()}
+                </button>
+                : free, no name needed.
+              </motion.p>
+            )}
           </motion.div>
 
           <motion.div
@@ -424,7 +464,7 @@ export default function HomePage() {
               </button>
             </motion.div>
             <motion.p variants={fadeUp} className="mt-4 text-sm font-bold text-ink-muted">
-              An account keeps your stats and lifts the {GUEST_GAME_LIMIT}-game limit.
+              A free account lifts the {GUEST_GAME_LIMIT}-game limit. Your stats stay on this device.
             </motion.p>
           </motion.div>
         </section>
@@ -444,7 +484,9 @@ export default function HomePage() {
         open={showGuestPrompt !== null}
         onClose={() => setShowGuestPrompt(null)}
         title="What should we call you?"
-        subtitle={`${GUEST_GAME_LIMIT} free games, no account needed`}
+        subtitle={invite && showGuestPrompt === invite
+          ? `Joining room ${invite.slice(-6)} · no account needed`
+          : `${GUEST_GAME_LIMIT} free games, no account needed`}
         icon={<span className="font-marker text-xl">Q</span>}
       >
         <form
@@ -460,7 +502,7 @@ export default function HomePage() {
             enterKeyHint="go"
             aria-label="Your name"
             placeholder="e.g. ShadowFox"
-            className="w-full sketch-inset px-4 h-12 text-base text-ink placeholder-ink-ghost"
+            className="w-full sketch-inset px-4 h-12 text-base text-ink placeholder-ink-hint"
           />
           <Notice>{guestErr}</Notice>
           <button type="submit" className="w-full sketch-btn-accent gap-2 h-12 text-base focus-ring">
@@ -468,7 +510,7 @@ export default function HomePage() {
           </button>
           <p className="text-center text-sm font-semibold text-ink-muted">
             Have an account?{" "}
-            <button type="button" onClick={() => router.push("/login")} className="tap-inline text-ink font-extrabold underline underline-offset-2 focus-ring rounded">
+            <button type="button" onClick={() => router.push(loginPath())} className="tap-inline text-ink font-extrabold underline underline-offset-2 focus-ring rounded">
               Sign in
             </button>
           </p>
@@ -484,13 +526,13 @@ export default function HomePage() {
         icon={<Sparkles size={20} />}
       >
         <p className="text-base font-semibold text-ink-soft leading-relaxed">
-          You&apos;ve played {GUEST_GAME_LIMIT} games as a guest. With an account your stats stick around and there&apos;s no limit.
+          You&apos;ve played {GUEST_GAME_LIMIT} games as a guest. A free account takes the limit away, and the games you&apos;ve played come with you.
         </p>
         <div className="mt-5 flex flex-col-reverse sm:flex-row gap-2.5">
           <button onClick={() => setShowLimitPrompt(false)} className="flex-1 sketch-btn-light h-12 text-sm focus-ring">
             Not now
           </button>
-          <button onClick={() => router.push("/login?tab=register")} className="flex-1 sketch-btn-accent gap-2 h-12 text-sm focus-ring">
+          <button onClick={() => router.push(loginPath("register"))} className="flex-1 sketch-btn-accent gap-2 h-12 text-sm focus-ring">
             <UserPlus size={16} /> Create account
           </button>
         </div>

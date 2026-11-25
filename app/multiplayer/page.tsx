@@ -1,10 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "@/lib/navigation";
 import { motion } from "framer-motion";
 import { api } from "@/lib/api";
 import { hasUser, getUsername, guestMustRegister } from "@/lib/auth";
+import { saveRejoinToken } from "@/lib/rejoin";
+import { NAPPING_SERVER } from "@/lib/fun";
+import { useTakingAWhile } from "@/lib/useTakingAWhile";
 import { type QuestionDifficulty } from "@/lib/types";
 import { fadeUp, stagger } from "@/lib/motion";
 import PageShell from "../components/PageShell";
@@ -23,7 +26,12 @@ export default function MultiplayerPage() {
   const [count, setCount] = useState(5);
   const [questionDifficulty, setQuestionDifficulty] = useState<QuestionDifficulty>("medium");
   const [creating, setCreating] = useState(false);
+  const slowToCreate = useTakingAWhile(creating);
   const [createError, setCreateError] = useState("");
+
+  /** Cancels the room being made if the host leaves the page meanwhile. */
+  const creation = useRef<AbortController | null>(null);
+  useEffect(() => () => creation.current?.abort(), []);
 
   const [joinCode, setJoinCode] = useState("");
   const [joinError, setJoinError] = useState("");
@@ -34,10 +42,16 @@ export default function MultiplayerPage() {
     if (!username) { setCreateError("Pick a name first"); return; }
     setCreateError("");
     setCreating(true);
+    const controller = new AbortController();
+    creation.current = controller;
     try {
-      const roomRes = await api.createRoom(tags, count, username, questionDifficulty);
+      const roomRes = await api.createRoom(tags, count, username, questionDifficulty, controller.signal);
+      if (controller.signal.aborted) return;
+      // The host's seat is held for this pass, so nobody else can take it by name.
+      if (roomRes.rejoin_token) saveRejoinToken(roomRes.room_code, username, roomRes.rejoin_token);
       router.push(`/room/${roomRes.room_code}`);
     } catch (err) {
+      if (controller.signal.aborted) return; // they left the page
       setCreateError(err instanceof Error ? err.message : "Failed to create room");
       setCreating(false);
     }
@@ -82,7 +96,7 @@ export default function MultiplayerPage() {
                 spellCheck={false}
                 enterKeyHint="go"
                 aria-label="Room code"
-                className="mt-4 w-full sketch-inset h-16 px-4 text-center font-mono text-3xl sm:text-4xl font-black uppercase tracking-[0.35em] text-ink placeholder-ink-ghost"
+                className="mt-4 w-full sketch-inset h-16 px-4 text-center font-mono text-3xl sm:text-4xl font-black uppercase tracking-[0.35em] text-ink placeholder-ink-hint"
               />
               <Notice className="mt-3">{joinError}</Notice>
               <button type="submit" className="mt-4 w-full sketch-btn-dark gap-2 h-12 text-base focus-ring">
@@ -115,6 +129,7 @@ export default function MultiplayerPage() {
                   ? <><Loader2 size={20} className="animate-spin" /> Writing questions…</>
                   : <>Create room <ArrowRight size={20} /></>}
               </button>
+              {slowToCreate && <p className="text-sm font-bold text-ink-muted text-center text-balance">{NAPPING_SERVER}</p>}
             </div>
           </motion.section>
         </div>

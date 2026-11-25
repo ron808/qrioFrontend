@@ -7,6 +7,8 @@ import { getUser, isLoggedIn } from "@/lib/auth";
 import { getStats, accuracy, topTopics, type Stats, type GameRecord } from "@/lib/stats";
 import { ArrowRight, CalendarDays, Flame, Target, Users } from "lucide-react";
 import { topicOfTheDay } from "@/lib/fun";
+import { FLAGS } from "@/lib/flags";
+import { dailyNumber } from "@/lib/daily";
 import PageShell from "../components/PageShell";
 import { MarkerLoop } from "../components/Marks";
 import { TimerRing } from "../components/GameUI";
@@ -43,14 +45,16 @@ export default function DashboardPage() {
   const [user, setUser] = useState<ReturnType<typeof getUser>>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [code, setCode] = useState("");
-  // Depends on the local date, so it's worked out in the browser.
+  // Depends on the date, so it's worked out in the browser.
   const [today, setToday] = useState<string | null>(null);
+  const [dailyNo, setDailyNo] = useState<number | null>(null);
 
   useEffect(() => {
     if (!isLoggedIn()) { router.replace("/"); return; }
     setUser(getUser());
     setStats(getStats());
     setToday(topicOfTheDay());
+    if (FLAGS.daily) setDailyNo(dailyNumber());
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const acc = stats ? accuracy(stats) : 0;
@@ -119,7 +123,7 @@ export default function DashboardPage() {
                 autoCorrect="off"
                 spellCheck={false}
                 enterKeyHint="go"
-                className="min-w-0 flex-1 sketch-inset h-11 px-3 font-mono text-lg font-black uppercase tracking-[0.25em] text-ink placeholder:font-body placeholder:normal-case placeholder:tracking-normal placeholder:text-sm placeholder:font-bold placeholder-ink-ghost"
+                className="min-w-0 flex-1 sketch-inset h-11 px-3 font-mono text-lg font-black uppercase tracking-[0.25em] text-ink placeholder:font-body placeholder:normal-case placeholder:tracking-normal placeholder:text-sm placeholder:font-bold placeholder-ink-hint"
               />
               <button type="submit" disabled={code.length !== 6} className="sketch-btn-dark gap-1.5 h-11 px-4 text-sm shrink-0 focus-ring">
                 Join <ArrowRight size={16} />
@@ -134,16 +138,20 @@ export default function DashboardPage() {
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.45, delay: 0.25, ease: EASE }}
-            onClick={() => router.push(`/solo?topic=${encodeURIComponent(today)}`)}
+            onClick={() => router.push(dailyNo ? "/solo?daily" : `/solo?topic=${encodeURIComponent(today)}`)}
             className="group mt-6 w-full text-left sketch-card pressable p-5 sm:p-6 flex items-center gap-4 sm:gap-6 focus-ring"
           >
             <span className="w-12 h-12 shrink-0 rounded-xl border-2 border-ink bg-hl text-hl-ink flex items-center justify-center -rotate-3">
               <CalendarDays size={22} />
             </span>
             <span className="flex-1 min-w-0">
-              <span className="block text-xs font-extrabold uppercase tracking-[0.14em] text-ink-muted">Today&apos;s topic</span>
-              <span className="block mt-1 font-heading text-2xl sm:text-3xl text-ink truncate">{today}</span>
-              <span className="block text-sm font-semibold text-ink-soft">A new one every day, the same for everyone.</span>
+              <span className="block text-xs font-extrabold uppercase tracking-[0.14em] text-ink-muted">
+                {dailyNo ? "Today's paper" : "Today's topic"}
+              </span>
+              <span className="block mt-1 font-heading text-2xl sm:text-3xl text-ink truncate">{dailyNo ? `Qrio Daily #${dailyNo}` : today}</span>
+              <span className="block text-sm font-semibold text-ink-soft">
+                {dailyNo ? "Five hand-checked questions, the same for everyone. New every midnight (UTC)." : "A new one every day, the same for everyone."}
+              </span>
             </span>
             <span className="hidden sm:inline-flex items-center gap-2 font-extrabold text-ink shrink-0">
               Play it <ArrowRight size={18} className="transition-transform group-hover:translate-x-1" />

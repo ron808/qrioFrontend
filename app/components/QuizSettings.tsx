@@ -84,7 +84,7 @@ export function TopicInput({
               <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); onChange(tags.filter((t) => t !== tag)); }}
-                className="tap-inline w-6 h-6 inline-flex items-center justify-center rounded-full hover:bg-black/10 focus-ring"
+                className="tap-inline tap-target w-6 h-6 inline-flex items-center justify-center rounded-full hover:bg-black/10 focus-ring"
                 aria-label={`Remove ${tag}`}
               >
                 <X size={13} strokeWidth={3} />
@@ -103,7 +103,7 @@ export function TopicInput({
           maxLength={50}
           disabled={tags.length >= MAX_TOPICS}
           placeholder={tags.length === 0 ? "Type a topic and press Enter" : tags.length >= MAX_TOPICS ? "That's the max" : "Add more…"}
-          className="flex-1 min-w-[6rem] bg-transparent outline-none text-base text-ink placeholder-ink-ghost px-1.5 py-1"
+          className="flex-1 min-w-[6rem] bg-transparent outline-none text-base text-ink placeholder-ink-hint px-1.5 py-1"
         />
       </div>
       {/* One line that never wraps and never unmounts, so adding or removing a
@@ -116,7 +116,7 @@ export function TopicInput({
           <button
             type="button"
             onClick={surprise}
-            className="tap-inline shrink-0 inline-flex items-center gap-1 whitespace-nowrap rounded-full border-2 border-ink bg-card px-2.5 py-1 text-xs font-extrabold text-ink hover:bg-hl hover:text-hl-ink hover:border-ink transition-colors focus-ring"
+            className="tap-inline tap-target shrink-0 inline-flex items-center gap-1 whitespace-nowrap rounded-full border-2 border-ink bg-card px-2.5 py-1 text-xs font-extrabold text-ink hover:bg-hl hover:text-hl-ink hover:border-ink transition-colors focus-ring"
           >
             <Dices size={14} /> Surprise me
           </button>
@@ -132,7 +132,7 @@ export function TopicInput({
                 transition={{ duration: 0.2, ease: EASE }}
                 type="button"
                 onClick={() => add(s)}
-                className="tap-inline shrink-0 whitespace-nowrap rounded-full border-2 border-dashed border-line-soft px-2.5 py-1 text-xs font-bold text-ink-soft hover:border-ink hover:text-ink transition-colors focus-ring"
+                className="tap-inline tap-target shrink-0 whitespace-nowrap rounded-full border-2 border-dashed border-line-soft px-2.5 py-1 text-xs font-bold text-ink-soft hover:border-ink hover:text-ink transition-colors focus-ring"
               >
                 + {s}
               </motion.button>

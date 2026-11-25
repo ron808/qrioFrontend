@@ -22,6 +22,8 @@ export interface Commentary {
 
 export interface Question extends Partial<Commentary> {
   id: number;
+  /** The server's random reference for this question, used to object to it. */
+  ref?: string;
   question: string;
   options: string[];
   answer: number;
@@ -126,6 +128,8 @@ export interface WSRoomState {
   current_question: number;
   question_difficulty: QuestionDifficulty;
   tags: string[];
+  /** These questions came from the built-in bank because the AI budget ran out (or it was busy). */
+  classic?: boolean;
   /** Present while playing (answers withheld) and after the game (answers included). */
   questions?: RoomQuestion[];
   /** Milliseconds left on the current question, while playing. */
@@ -133,7 +137,7 @@ export interface WSRoomState {
   /** This player's answer to the current question, if they already gave one. */
   my_current_answer?: { selected: number; is_correct: boolean; correct_index: number; reveal?: Commentary } | null;
   /** Set while the current question is closed and its marking is on screen. */
-  closed_question?: { correct_index: number; reveal?: Commentary } | null;
+  closed_question?: { correct_index: number; reveal?: Commentary; tally?: RoomTally } | null;
   /** After the game: the final standings and per-question breakdown. */
   leaderboard?: LeaderboardEntry[];
   answers?: AnswerBreakdown;
@@ -161,11 +165,21 @@ export interface WSAnswerResult {
 }
 
 /** The question stopped taking answers (everyone answered, or time ran out). */
+/** How a room answered one question, sent when it closes. */
+export interface RoomTally {
+  /** Picks per option, in option order. */
+  counts: number[];
+  /** Who got it right fastest, and how many milliseconds they took. */
+  fastest: string | null;
+  fastest_ms: number | null;
+}
+
 export interface WSQuestionClosed {
   type: "question_closed";
   question_index: number;
   correct_index: number;
   reveal?: Commentary;
+  tally?: RoomTally;
 }
 
 export interface WSPlayerSkipped {
@@ -209,6 +223,7 @@ export interface WSNewGameReady {
   type: "new_game_ready";
   questions: RoomQuestion[];
   tags: string[];
+  classic?: boolean;
   question_difficulty: QuestionDifficulty;
   timer_seconds: number;
 }

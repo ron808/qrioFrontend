@@ -1,4 +1,5 @@
 import type { Question, QuestionDifficulty, User } from "./types";
+import { endSession } from "./session";
 
 const PROD_API_URL = "https://qrio-api.onrender.com";
 const LOCALHOST_RE = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:|\/|$)/i;
@@ -55,26 +56,75 @@ function getToken(): string | null {
   return localStorage.getItem("qrio_token");
 }
 
+/** Long enough for the free server to wake up (30–50 s) and then write a quiz. */
+const REQUEST_TIMEOUT_MS = 75_000;
+
+/** Our own time limit, plus the caller's cancel signal when there is one (older browsers get just one). */
+function requestSignal(caller: AbortSignal | null | undefined): { signal?: AbortSignal; timedOut: () => boolean } {
+  const timeout = typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(REQUEST_TIMEOUT_MS) : undefined;
+  const timedOut = () => !!timeout?.aborted;
+  if (!caller) return { signal: timeout, timedOut };
+  if (!timeout || typeof AbortSignal.any !== "function") return { signal: caller, timedOut };
+  return { signal: AbortSignal.any([caller, timeout]), timedOut };
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
-  const res = await fetch(`${getApiBase()}${path}`, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options.headers ?? {}),
-    },
-  });
+  const { signal, timedOut } = requestSignal(options.signal);
+  let res: Response;
+  try {
+    res = await fetch(`${getApiBase()}${path}`, {
+      ...options,
+      signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    // The caller cancelled (they left the page): pass that on untouched.
+    if (options.signal?.aborted) throw err;
+    if (timedOut()) throw new Error("Qrio's server is taking too long to answer. Give it a moment and try again.");
+    throw new Error("Couldn't reach Qrio's server. Check your connection and try again.");
+  }
 
   // A cold or crashed backend can answer with an HTML error page, so don't
   // assume the body is JSON.
   const data = await res.json().catch(() => null);
+  // The server no longer accepts this login (it expired, or the server forgot
+  // its accounts): sign out here too instead of looking signed in.
+  if (res.status === 401 && token && getToken() === token) endSession();
   if (!res.ok) throw new Error(data?.error || `Server error (${res.status}). Please try again.`);
   if (data === null) throw new Error("The server sent an unreadable response.");
   return data as T;
 }
 
+/** What `/api/health` reports; asking it also wakes a sleeping server. */
+export interface ServerInfo {
+  ok: boolean;
+  questions: string;
+  /** Whether "forgot password" can actually deliver a code. */
+  password_reset?: boolean;
+}
+
+let serverInfo: Promise<ServerInfo | null> | null = null;
+
+/**
+ * Asks the server how it is, once per page load. The free server sleeps when
+ * nobody's around, so asking early lets it wake while people type.
+ */
+export function getServerInfo(): Promise<ServerInfo | null> {
+  serverInfo ??= request<ServerInfo>("/api/health").catch(() => {
+    serverInfo = null; // try again next time someone asks
+    return null;
+  });
+  return serverInfo;
+}
+
 export const api = {
+  me: () => request<{ user: User }>("/api/auth/me"),
+
   register: (email: string, username: string, password: string) =>
     request<{ token: string; user: User }>("/api/auth/register", {
       method: "POST",
@@ -87,10 +137,11 @@ export const api = {
       body: JSON.stringify({ email, password }),
     }),
 
-  generateQuestions: (tags: string[], count: number, questionDifficulty: QuestionDifficulty = "medium") =>
-    request<{ questions: Question[] }>("/api/game/generate", {
+  generateQuestions: (tags: string[], count: number, questionDifficulty: QuestionDifficulty = "medium", signal?: AbortSignal) =>
+    request<{ questions: Question[]; classic?: boolean }>("/api/game/generate", {
       method: "POST",
       body: JSON.stringify({ tags, count, question_difficulty: questionDifficulty }),
+      signal,
     }),
 
   // The server generates and keeps the questions so the host never sees the answers.
@@ -99,8 +150,9 @@ export const api = {
     count: number,
     hostUsername: string,
     questionDifficulty: QuestionDifficulty = "medium",
+    signal?: AbortSignal,
   ) =>
-    request<{ room_code: string; session_id: number }>("/api/room/create", {
+    request<{ room_code: string; session_id: number; rejoin_token?: string }>("/api/room/create", {
       method: "POST",
       body: JSON.stringify({
         tags,
@@ -108,6 +160,7 @@ export const api = {
         host_username: hostUsername,
         question_difficulty: questionDifficulty,
       }),
+      signal,
     }),
 
   changePassword: (oldPassword: string, newPassword: string) =>
@@ -116,6 +169,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
     }),
+
+  /** "Object!": tell the server a question's answer key looks wrong. Fire and forget. */
+  flag: (ref: string, reason: "wrong_answer" | "unclear" = "wrong_answer") =>
+    fetch(`${getApiBase()}/api/flag`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ref, reason }),
+      keepalive: true,
+    }).then(() => undefined, () => undefined),
 
   /** Step 1 of a reset: the server issues a one-time code for this email. */
   forgotPassword: (email: string) =>

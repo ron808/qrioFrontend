@@ -11,6 +11,9 @@ import { useSyncExternalStore } from "react";
 const KEY = "qrio_sound";
 const listeners = new Set<() => void>();
 let ctx: AudioContext | null = null;
+let sleepTimer: number | undefined;
+/** Sounds last under a second; after this much quiet the audio hardware can sleep. */
+const IDLE_MS = 2000;
 
 export function soundOn(): boolean {
   if (typeof window === "undefined") return false;
@@ -34,8 +37,18 @@ function audio(): AudioContext | null {
   if (typeof window === "undefined" || !soundOn() || document.hidden) return null;
   const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctor) return null;
-  ctx ??= new Ctor();
+  if (!ctx) {
+    ctx = new Ctor();
+    // A running audio context keeps the phone's audio hardware awake, even in a background tab.
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && ctx?.state === "running") void ctx.suspend();
+    });
+  }
   if (ctx.state === "suspended") void ctx.resume();
+  window.clearTimeout(sleepTimer);
+  sleepTimer = window.setTimeout(() => {
+    if (ctx?.state === "running") void ctx.suspend();
+  }, IDLE_MS);
   return ctx;
 }
 
